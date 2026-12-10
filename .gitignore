@@ -40,3 +40,5 @@ docs/PRODUCT.md
 !docs/img/*.png
 APPUNTI.md
 VINCOLI.md
+# Continuita' locale delle sessioni
+.giorno-notte/
