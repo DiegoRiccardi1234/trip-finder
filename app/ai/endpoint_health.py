@@ -64,6 +64,9 @@ class Health:
     uptime_1d: float
     providers: tuple[str, ...] = ()
     detail: str = ""
+    #: Falso quando l'endpoint risponde `status: 0` (operativo) ma non pubblica
+    #: la disponibilita'. Non e' «sconosciuto»: e' «funziona, senza numero».
+    uptime_known: bool = True
 
 
 UNKNOWN = Health(slug="", alive=True, uptime_5m=0.0, uptime_1d=0.0, detail="non verificato")
@@ -110,7 +113,8 @@ def _parse(slug: str, payload: object) -> Health:
             not isinstance(e, dict) or type(e.get("status")) is not int for e in endpoints
         ):
             return Health(slug, True, 0.0, best_1d, providers,
-                          detail="non verificato: disponibilita' endpoint assente")
+                          detail="non verificato: disponibilita' endpoint assente",
+                          uptime_known=not any(v is None for v in measurements))
         return Health(
             slug, False, best_5m, best_1d, providers,
             detail=f"disponibilita' al {best_5m:.0f}% negli ultimi 5 minuti",

@@ -19,7 +19,8 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from typing import Any, AsyncIterator
 
 from app.config import get_settings
@@ -169,6 +170,13 @@ class SearchService:
             *fast_tasks,  # type: ignore[list-item]
             *slow_tasks,  # type: ignore[list-item]
         ]
+        # Le tratte dopo la prima chieste anche per il giorno seguente: e' cosi'
+        # che una partenza serale incontra la coincidenza del mattino dopo.
+        next_tasks: list[tuple[tuple[str, str], Provider, Any, Any]] = (
+            composer.next_day_tasks(paths, query)  # type: ignore[assignment]
+            if self._settings.next_day_hops
+            else []
+        )
 
         yield SearchEvent(
             "plan",
@@ -177,8 +185,9 @@ class SearchService:
                     {"label": path.label, "reason": path.reason} for path in paths
                 ],
                 "hops": [hop.label for hop in hops.values()],
-                "requests": len(tasks_spec),
+                "requests": len(tasks_spec) + len(next_tasks),
                 "fast_requests": len(fast_tasks),
+                "next_day_requests": len(next_tasks),
                 "slow_requests": len(slow_tasks),
                 "slow_providers": sorted(
                     {provider.id for _, provider, _, _ in slow_tasks}  # type: ignore[misc]
@@ -211,21 +220,34 @@ class SearchService:
             ),
             http=get_http_client(),
         )
+        # Stessi estremi della ricerca, giorno dopo, nessun orario minimo: l'ora
+        # di partenza dall'origine non dice niente su quando si riparte da uno
+        # scalo la mattina seguente.
+        ctx_next = replace(ctx, date=query.date + timedelta(days=1), depart_after=None)
         semaphore = asyncio.Semaphore(self._settings.search_max_concurrency)
+        next_semaphore = asyncio.Semaphore(max(1, self._settings.next_day_concurrency))
         fast_timeout = max(8.0, min(25.0, self._settings.fast_budget * 0.9))
         slow_timeout = max(20.0, min(70.0, self._settings.search_time_budget * 0.7))
 
-        state.pending_fast = len(fast_tasks)
+        state.pending_fast = len(fast_tasks) + len(next_tasks)
         state.pending_slow = len(slow_tasks)
 
         async def worker(
-            hop_key: tuple[str, str], provider: Provider, origin_node, dest_node
+            hop_key: tuple[str, str], provider: Provider, origin_node, dest_node,
+            next_day: bool = False,
         ) -> None:
             timeout = fast_timeout if provider.tier <= 1 else slow_timeout
-            report = await self._run_provider(
-                provider, origin_node, dest_node, ctx, semaphore, timeout,
-                state, hop_key,
-            )
+            if next_day:
+                async with next_semaphore:
+                    report = await self._run_provider(
+                        provider, origin_node, dest_node, ctx_next, semaphore, timeout,
+                        state, hop_key, secondary=True,
+                    )
+            else:
+                report = await self._run_provider(
+                    provider, origin_node, dest_node, ctx, semaphore, timeout,
+                    state, hop_key,
+                )
             if provider.tier <= 1:
                 state.pending_fast -= 1
             else:
@@ -235,6 +257,13 @@ class SearchService:
         workers = [
             asyncio.create_task(worker(hop_key, provider, origin_node, dest_node))
             for hop_key, provider, origin_node, dest_node in tasks_spec
+        ]
+        # Per ultime: a parita' di coda passano prima le richieste del giorno chiesto.
+        workers += [
+            asyncio.create_task(
+                worker(hop_key, provider, origin_node, dest_node, next_day=True)
+            )
+            for hop_key, provider, origin_node, dest_node in next_tasks
         ]
 
         async def sentinel() -> None:
@@ -314,7 +343,7 @@ class SearchService:
             watcher.cancel()
 
         # Chi non ha risposto entro il budget va dichiarato, non nascosto.
-        for hop_key, provider, _, _ in tasks_spec:
+        for hop_key, provider, _, _ in [*tasks_spec, *next_tasks]:
             if provider.id not in state.reports:
                 report = ProviderReport(
                     provider=provider.id,
@@ -364,6 +393,7 @@ class SearchService:
         timeout: float,
         state: _State,
         hop_key: tuple[str, str],
+        secondary: bool = False,
     ) -> ProviderReport:
         scope = provider.scope(origin_node, dest_node)
         is_open, reason = await circuit_breaker.is_open(provider.id, scope)
@@ -383,9 +413,13 @@ class SearchService:
         except NotServed as exc:
             return self._report(state, provider, ProviderStatus.SKIPPED, started, str(exc))
         except asyncio.TimeoutError:
-            await circuit_breaker.record_failure(
-                provider.id, circuit_breaker.TIMEOUT, scope=scope
-            )
+            # Una richiesta del giorno dopo che sfora non apre il circuito: e'
+            # un supplemento, e aprirlo toglierebbe all'operatore le corse del
+            # giorno chiesto, che sono quelle che contano.
+            if not secondary:
+                await circuit_breaker.record_failure(
+                    provider.id, circuit_breaker.TIMEOUT, scope=scope
+                )
             return self._report(
                 state, provider, ProviderStatus.TIMEOUT, started, f"oltre {timeout:.0f}s"
             )

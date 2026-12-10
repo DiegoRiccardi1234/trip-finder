@@ -78,6 +78,60 @@ def night_bonus(itinerary: Itinerary) -> float:
     return 0.5
 
 
+#: Fino a quanto un'attesa notturna in stazione resta un cambio normale. Oltre,
+#: e' una notte passata su una panchina: la cosa che chi viaggia la sera teme
+#: di piu', e che finora la classifica non vedeva perche' guardava solo le
+#: gambe in movimento.
+NIGHT_WAIT_TOLERANCE_MIN = 45
+#: Quanti minuti oltre la tolleranza servono per azzerare la voce.
+NIGHT_WAIT_FULL_PENALTY_MIN = 180
+
+
+def _overlap_minutes(begin: datetime, end: datetime, start: time, stop: time) -> int:
+    """Minuti di [begin, end) che cadono nella fascia oraria [start, stop).
+
+    Il calendario e' quello locale di `begin`, i confronti usano istanti UTC:
+    stessa regola di `_travels_at_night`, che regge i cambi d'ora."""
+    tz = begin.tzinfo
+    utc_begin = begin.astimezone(timezone.utc) if tz else begin
+    utc_end = end.astimezone(timezone.utc) if tz else end
+    if utc_end <= utc_begin:
+        return 0
+    local_end = end.astimezone(tz) if tz else end
+    total = 0.0
+    day = begin.date() - timedelta(days=1)
+    while day <= local_end.date():
+        window_start = datetime.combine(day, start, tzinfo=tz)
+        window_stop = datetime.combine(day, stop, tzinfo=tz)
+        if tz is not None:
+            window_start = window_start.astimezone(timezone.utc)
+            window_stop = window_stop.astimezone(timezone.utc)
+        lo, hi = max(utc_begin, window_start), min(utc_end, window_stop)
+        if hi > lo:
+            total += (hi - lo).total_seconds() / 60
+        day += timedelta(days=1)
+    return int(total)
+
+
+def night_wait_minutes(
+    itinerary: Itinerary, start: time = time(0), stop: time = time(5)
+) -> int:
+    """Minuti di attesa ferma, fra una gamba e la successiva, dentro la notte.
+
+    Il tempo di un trasferimento e' una gamba a se' e non conta: qui si misura
+    solo lo stare fermi ad aspettare."""
+    return sum(
+        _overlap_minutes(prev.arrive, nxt.depart, start, stop)
+        for prev, nxt in zip(itinerary.legs, itinerary.legs[1:])
+    )
+
+
+def night_wait_penalty(itinerary: Itinerary) -> float:
+    """Da 0 (nessuna attesa notturna di rilievo) a 1 (una notte in stazione)."""
+    excess = night_wait_minutes(itinerary) - NIGHT_WAIT_TOLERANCE_MIN
+    return min(1.0, max(0, excess) / NIGHT_WAIT_FULL_PENALTY_MIN)
+
+
 def compute_flags(itinerary: Itinerary) -> list[RiskFlag]:
     flags: list[RiskFlag] = []
     bookable = [leg for leg in itinerary.legs if not leg.is_transfer]
@@ -102,6 +156,9 @@ def compute_flags(itinerary: Itinerary) -> list[RiskFlag]:
     if 0 <= itinerary.arrive.hour < 6:
         flags.append(RiskFlag.NIGHT_ARRIVAL)
 
+    if night_wait_minutes(itinerary) > NIGHT_WAIT_TOLERANCE_MIN:
+        flags.append(RiskFlag.NIGHT_WAIT)
+
     if itinerary.cost.has_estimates:
         flags.append(RiskFlag.ESTIMATED_COST)
 
@@ -123,6 +180,7 @@ def rank(itineraries: list[Itinerary], query: SearchQuery) -> list[Itinerary]:
         risk = risk_score(itinerary)
         night = night_bonus(itinerary)
         late = arrival_penalty(itinerary)
+        night_wait = night_wait_penalty(itinerary)
 
         parts = {
             # Le componenti sono "quanto e' buono", non "quanto e' alto":
@@ -132,6 +190,7 @@ def rank(itineraries: list[Itinerary], query: SearchQuery) -> list[Itinerary]:
             "affidabilita": weights.risk * (1.0 - risk),
             "notturno": weights.night_bonus * night,
             "ora_arrivo": weights.arrival_penalty * (1.0 - late),
+            "attesa_notte": weights.night_wait * (1.0 - night_wait),
             "co2": weights.co2 * (1.0 - co2[index]),
         }
         itinerary.score_parts = {k: round(v, 3) for k, v in parts.items()}
@@ -276,6 +335,14 @@ def _travels_at_night(itinerary: Itinerary) -> bool:
     return False
 
 
+def _night_exposed(itinerary: Itinerary) -> bool:
+    """Il vincolo «niente notte» guarda il viaggio intero: chi si muove fra
+    01 e 05 lo viola, e lo viola anche chi a quell'ora aspetta in stazione."""
+    return _travels_at_night(itinerary) or (
+        night_wait_minutes(itinerary, time(1), time(5)) > NIGHT_WAIT_TOLERANCE_MIN
+    )
+
+
 def filter_by_query(itineraries: list[Itinerary], query: SearchQuery) -> list[Itinerary]:
     """Applica i vincoli espliciti dell'utente. Restano fuori solo le violazioni."""
     kept: list[Itinerary] = []
@@ -284,7 +351,7 @@ def filter_by_query(itineraries: list[Itinerary], query: SearchQuery) -> list[It
             continue
         if query.max_changes is not None and itinerary.n_changes > query.max_changes:
             continue
-        if not query.allow_night and _travels_at_night(itinerary):
+        if not query.allow_night and _night_exposed(itinerary):
             continue
         if _departs_too_early(itinerary, query):
             continue
@@ -320,7 +387,7 @@ def unmet_constraints(
         item.n_changes > query.max_changes for item in itineraries
     ):
         unmet.append({"kind": "max_changes", "value": query.max_changes})
-    if not query.allow_night and any(_travels_at_night(item) for item in itineraries):
+    if not query.allow_night and any(_night_exposed(item) for item in itineraries):
         unmet.append({"kind": "allow_night", "value": False})
     if query.depart_after and any(
         _departs_too_early(item, query) for item in itineraries

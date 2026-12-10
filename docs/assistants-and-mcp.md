@@ -70,6 +70,22 @@ gli strumenti di Trip Finder senza cambiare il motore scelto dentro l'app.
    per questa installazione, non quelli di un altro computer.
 4. Riapri o ricarica il client e verifica gli strumenti `tripfinder_*`.
 
+### Claude Code da riga di comando
+
+Il blocco `claude_code` del setup si registra una volta per tutti i progetti,
+con lo scope utente. Comando e argomenti vanno copiati dal setup generato,
+perché cambiano fra il layout `data\` e il layout `state\`:
+
+```powershell
+claude mcp add --scope user tripfinder -- "<percorso>\TripFinder.exe" --mcp-stdio --token-file "<...>" --runtime-file "<...>" --instance-id "<...>"
+claude mcp list
+```
+
+`claude mcp list` deve mostrare `tripfinder` connesso solo con l'app aperta.
+Dopo una migrazione di layout il setup va rigenerato e registrato di nuovo:
+i percorsi vecchi puntano al backup, non all'installazione attiva. Una sessione
+di Claude Code già aperta non vede il server nuovo finché non viene riavviata.
+
 Il setup contiene il percorso della capability, non il suo valore. Mantieni
 privati i file di stato. L'adattatore STDIO deve raggiungere l'app già aperta:
 non crea un secondo archivio e segnala di aprirla quando non è disponibile.

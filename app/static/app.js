@@ -46,6 +46,7 @@ const FLAG_TEXT = {
   tight_connection: ['danger', 'Coincidenza stretta rispetto al margine consigliato'],
   station_change: ['', 'Cambio di stazione o scalo: serve spostarsi'],
   night_arrival: ['', 'Arrivo nel cuore della notte'],
+  night_wait: ['danger', 'Lunga attesa notturna in stazione, fra mezzanotte e le cinque'],
   // Queste due sono avvertenze, non pregi: dette con il colore dell'accento —
   // che in questo sistema vuol dire «questa e' l'azione», «questo e' scelto» —
   // si leggevano come una buona notizia. Un prezzo stimato non lo e'.
@@ -354,8 +355,16 @@ document.querySelectorAll('[data-toggle]').forEach((button) => {
 });
 
 const returnField = document.getElementById('return-field');
+// L'ora del ritorno e' un campo a se': quella dell'andata («parti dopo le
+// 18:30», finito il lavoro) al ritorno non vuol dire niente, ma anche il
+// ritorno ha spesso un vincolo suo («il primo dell'anno, la sera»).
+const returnTimeField = document.getElementById('return-time-field');
+function showReturnFields(show) {
+  returnField.hidden = !show;
+  returnTimeField.hidden = !show;
+}
 form.elements.roundtrip.addEventListener('change', () => {
-  returnField.hidden = !form.elements.roundtrip.checked;
+  showReturnFields(form.elements.roundtrip.checked);
   if (!returnField.hidden && !form.elements.return_date.value) {
     // Una settimana dopo l'andata: e' la durata tipica, e comunque si cambia.
     const andata = new Date(form.elements.date.value || Date.now());
@@ -626,7 +635,8 @@ let lastSort = 'score';
 // esattamente questa stringa.
 const URL_FIELDS = [
   'origin', 'origin2', 'destination', 'destination2', 'date', 'date2',
-  'return_date', 'pax', 'max_changes', 'budget', 'depart_after', 'arrive_by',
+  'return_date', 'return_depart_after', 'pax', 'max_changes', 'budget',
+  'depart_after', 'arrive_by',
   ...WEIGHT_KEYS,
 ];
 
@@ -676,7 +686,7 @@ function applyParams(params) {
     const button = document.querySelector(`[data-toggle="${name}"]`);
     if (button) button.textContent = TOGGLES[name][visible ? 1 : 0];
   }
-  returnField.hidden = !form.elements.roundtrip.checked;
+  showReturnFields(form.elements.roundtrip.checked);
   tappe.length = 0;
   if (params.has('stages')) {
     for (const pezzo of params.get('stages').split('|').filter(Boolean)) {
@@ -1726,7 +1736,9 @@ function riassuntoRicerca(combos, roundtrip) {
   const extra = [];
   if (combos.length > 1) extra.push(`${combos.length} combinazioni`);
   if (roundtrip && form.elements.return_date.value) {
-    extra.push(`ritorno il ${fmtDate(form.elements.return_date.value)}`);
+    const dopo = form.elements.return_depart_after.value;
+    extra.push(`ritorno il ${fmtDate(form.elements.return_date.value)}`
+      + (dopo ? ` dopo le ${dopo}` : ''));
   }
   // Una fermata esclusa cambia i risultati e da chiuso non si vedrebbe: un
   // filtro attivo e invisibile e' la cosa che questo progetto non fa.
@@ -1761,9 +1773,13 @@ function buildUrl(combo, { reverse = false } = {}) {
     max_changes: data.get('max_changes') || '3',
   });
   if (data.get('budget')) params.set('budget', data.get('budget'));
-  // I due orari valgono per l'andata: al ritorno non significano niente.
+  // I due orari dell'andata al ritorno non significano niente: il ritorno ha
+  // il suo, facoltativo.
   if (data.get('depart_after') && !reverse) params.set('depart_after', data.get('depart_after'));
   if (data.get('arrive_by') && !reverse) params.set('arrive_by', data.get('arrive_by'));
+  if (reverse && data.get('return_depart_after')) {
+    params.set('depart_after', data.get('return_depart_after'));
+  }
   for (const key of WEIGHT_KEYS) params.set(key, data.get(key));
   const from = chosenNodes(origin.field);
   const to = chosenNodes(destination.field);
@@ -1898,7 +1914,7 @@ function resetSearch() {
     const button = document.querySelector(`[data-toggle="${name}"]`);
     if (button) button.textContent = TOGGLES[name][0];
   }
-  returnField.hidden = true;
+  showReturnFields(false);
   // `form.reset()` rimette i valori scritti nell'HTML ma non riallinea gli
   // <output> dei cursori, che li seguono via evento.
   document.querySelectorAll('#weights input[type="range"]').forEach((slider) => {
@@ -3079,6 +3095,7 @@ const NOME_CRITERIO = {
   affidabilita: 'Affidabilità coincidenze',
   notturno: 'Bonus viaggio notturno',
   ora_arrivo: 'Ora di arrivo comoda',
+  attesa_notte: 'Nessuna attesa notturna in stazione',
   co2: 'Emissioni CO₂',
 };
 

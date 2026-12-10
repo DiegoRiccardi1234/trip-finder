@@ -127,15 +127,21 @@ async def record_penalty(model: str, reason: str, provider: str = "openrouter") 
     db = await get_db()
     weight = PENALTY_WEIGHT.get(reason, 2.0)
     ttl = PENALTY_TTL_BY_REASON.get(reason, PENALTY_TTL)
+    now = time.time()
     await db.execute(
         "INSERT INTO model_penalty(provider, model, reason, penalty, expires_at) "
         "VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider, model) DO UPDATE SET "
-        "reason = excluded.reason, penalty = model_penalty.penalty + excluded.penalty, "
+        "reason = excluded.reason, "
+        # Una penalita' scaduta non si somma: e' stata scontata. Sommarla faceva
+        # crescere per sempre il debito di un modello penalizzato una volta al
+        # mese, fino a tenerlo in fondo anche quando era il migliore.
+        "penalty = CASE WHEN model_penalty.expires_at <= ? THEN excluded.penalty "
+        "ELSE model_penalty.penalty + excluded.penalty END, "
         # MAX e non l'ultimo valore: un 429 che arriva dopo un troncamento
         # accorcerebbe la penalita' del troncamento, che invece e' un difetto
         # vero del modello e deve durare la sua mezz'ora.
         "expires_at = MAX(model_penalty.expires_at, excluded.expires_at)",
-        (provider, model, reason, weight, time.time() + ttl),
+        (provider, model, reason, weight, now + ttl, now),
     )
     await db.commit()
     logger.info("penalita' %s per %s (%s, %d min)", weight, model, reason, ttl // 60)
@@ -257,7 +263,15 @@ async def _rank_pool(pool: list[str], task: str, provider: str = "openrouter") -
     if not alive:
         return []
 
-    tiers = endpoint_health.tiers([status.uptime_5m for _, status in alive])
+    # Chi e' operativo ma non pubblica l'uptime (i `:free`, quasi sempre) sta
+    # nella fascia del migliore: contarlo zero lo metteva dietro a qualunque
+    # modello misurato, anche a uno che tronca, e la qualita' non contava piu'.
+    # Le penalita' restano la difesa se poi fallisce davvero.
+    measured = [status.uptime_5m for _, status in alive if status.uptime_known]
+    best = max(measured, default=100.0)
+    tiers = endpoint_health.tiers(
+        [status.uptime_5m if status.uptime_known else best for _, status in alive]
+    )
     ranked = [
         (tier, score_model_name(slug, task) - penalties.get(slug, 0.0), slug)
         for (slug, _), tier in zip(alive, tiers)

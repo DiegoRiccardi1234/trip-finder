@@ -115,6 +115,13 @@ class Settings(BaseSettings):
     #: adapter su trenta host diversi non si contendono niente, e tenere basso
     #: questo numero li mette in fila per nulla.
     search_max_concurrency: int = 20
+    #: Chiedere anche il giorno dopo le tratte successive alla prima, perche'
+    #: chi parte la sera possa ripartire dallo scalo al mattino. Costa qualche
+    #: decina di richieste in piu' per ricerca: si puo' spegnere.
+    next_day_hops: bool = True
+    #: Quante richieste del giorno dopo in volo insieme. Sono un supplemento:
+    #: non devono fare la coda davanti a quelle del giorno chiesto.
+    next_day_concurrency: int = 4
     #: Richieste al secondo verso lo stesso dominio. Sono API JSON, non pagine
     #: da scrapare: due-tre al secondo restano un carico trascurabile per loro
     #: e sono il vero collo di bottiglia della ricerca.

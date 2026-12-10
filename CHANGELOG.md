@@ -4,6 +4,30 @@ Le versioni seguono [semver](https://semver.org/lang/it/). Il testo di ogni
 sezione finisce nelle note della release: si scrive per chi usa il programma,
 non per chi lo scrive.
 
+## [7.2.0]
+
+**Partire la sera e arrivare al mattino.** Le tratte dopo la prima si cercano
+anche il giorno seguente: un treno serale verso Bari ora si combina con il
+pullman o il treno del mattino dopo per Matera, invece di sparire.
+
+- L'orario minimo di partenza vale già mentre si compongono i percorsi: prima
+  i viaggi diurni occupavano tutti i posti e il notturno che arriva allo scalo
+  al mattino veniva scartato prima di arrivare in classifica.
+- Le lunghe attese notturne in stazione, fra mezzanotte e le cinque, abbassano
+  il punteggio e compaiono come avviso. Con «niente notte» vengono escluse
+  come i viaggi notturni.
+- Andata e ritorno: nuovo campo «Ritorno dopo le», perché l'orario
+  dell'andata non vale per il ritorno.
+- IA: le penalità scadute non si sommano più alle nuove; i modelli gratuiti che
+  non pubblicano la disponibilità non finiscono in fondo alla classifica; un
+  429 di un endpoint compatibile non viene più scambiato per quota esaurita;
+  una route verso un provider senza chiave viene rifiutata quando la salvi.
+- Chat viaggi con una route Gemini od OpenRouter: la risposta usciva con un
+  formato sbagliato (`protocol_error`) perché a quei servizi non arrivava lo
+  schema richiesto. Ora lo schema è nelle istruzioni.
+- Gemini riceve un livello di ragionamento basso, così il JSON non viene più
+  troncato; pool OpenRouter aggiornato ai modelli gratuiti ancora attivi.
+
 ## [7.1.0]
 
 **Una chat per organizzare il viaggio, con il motore che scegli tu.** Puoi

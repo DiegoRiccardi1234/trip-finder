@@ -74,11 +74,26 @@ _OPENROUTER_JSON = [
 #: sbagliata e silenziosa, cioe' precisamente cio' che «Interpreta» esiste per
 #: evitare. Il numero da alzare non e' il budget: e' il numero di modelli che
 #: sanno rispondere senza ragionare ad alta voce.
+#:
+#: **Ricontrollato il 2026-12-10, e confermato.** Tre candidati nuovi del
+#: catalogo gratuito — `meta/muse-ember-1.1:free`,
+#: `nvidia/nemotron-3.5-super-vl:free` e `nvidia/nemotron-3-ultra-550b-a55b:free`
+#: — rispondono bene a un prompt JSON corto, ma col `SYSTEM` vero di
+#: `nl_query` (2300 caratteri, 600 token) **troncano tutti e tre**, con zero
+#: caratteri di risposta. La prova corta e' la trappola: dice «funziona» a un
+#: modello che col compito vero non chiude la parentesi. I due gemma restano
+#: gli unici, e quando l'host li throttla insieme la difesa e' una route con
+#: un fallback esplicito su un altro fornitore (Impostazioni), non questo pool.
 #: Il consiglio e' testo, non JSON, e la differenza cambia il pool: un modello
 #: che ragiona prima di rispondere qui non fa danni, perche' non c'e' nessuna
 #: parentesi da chiudere entro il budget.
+#:
+#: Il 2026-12-10 `nemotron-3-super-120b` e `z-ai/glm-5.2` risultano ritirati
+#: (`endpoints: []`). Al posto del primo `nemotron-3.5-super-vl`, provato sul
+#: compito: consiglio completo entro i 700 token. `muse-ember-1.1` invece li
+#: tronca anche qui, ed e' rimasto fuori.
 _OPENROUTER_ADVICE = [
-    "nvidia/nemotron-3-super-120b-a12b:free",
+    "nvidia/nemotron-3.5-super-vl:free",
     "google/gemma-4-31b-it:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "google/gemma-4-26b-a4b-it:free",
@@ -118,6 +133,10 @@ class Provider:
     lists_models: bool = True
     #: Note che finiscono in `/api/ai/status`, per capire cosa manca.
     label: str = ""
+    #: `reasoning_effort` da mandare, per chi ragiona di default e lo accetta.
+    #: Non e' alzare `max_tokens`: e' chiedere meno ragionamento nascosto,
+    #: cosi' il budget resta alla risposta.
+    reasoning_effort: str | None = None
 
 
 PROVIDERS: tuple[Provider, ...] = (
@@ -166,6 +185,12 @@ PROVIDERS: tuple[Provider, ...] = (
             "advice": ["gemini-3.8-flash"],
         },
         label="quota gratuita",
+        # Rimisurato il 2026-12-10 sul `SYSTEM` vero: senza indicazioni
+        # `gemini-3.8-flash` ora ragiona ~580 token nascosti e tronca il JSON
+        # a 600 (`finish_reason: length`, 16 token di risposta). Con `low`
+        # chiude in 212 token; `flash-lite` lo accetta e chiude in 172.
+        # `minimal` invece l'API lo rifiuta con 400 su 3.8-flash.
+        reasoning_effort="low",
     ),
     Provider(
         name="mistral",

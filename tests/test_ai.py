@@ -1355,3 +1355,85 @@ async def test_un_modello_che_dimentica_il_booleano_non_blocca_la_ricerca(monkey
 
     plan = await nl_query.parse("da Torino a Matera venerdi", today=date(2026, 8, 22))
     assert plan.stages[0].destination == "Matera"
+
+
+async def test_una_penalita_scaduta_non_si_somma_alla_nuova() -> None:
+    """L'`ON CONFLICT` sommava anche le penalita' gia' scadute: un modello
+    penalizzato una volta al mese finiva in fondo per sempre, e le righe non
+    sparivano mai."""
+    from app.orchestrator.db import get_db
+
+    await model_selector.clear_penalties()
+    db = await get_db()
+    await db.execute(
+        "INSERT INTO model_penalty(provider, model, reason, penalty, expires_at) "
+        "VALUES ('prova', 'vecchio', 'rate_limited', 66.0, 1.0)"
+    )
+    await db.commit()
+    await model_selector.record_penalty("vecchio", "rate_limited", provider="prova")
+
+    async with db.execute(
+        "SELECT penalty, expires_at FROM model_penalty WHERE provider='prova' AND model='vecchio'"
+    ) as cursor:
+        penalty, expires_at = await cursor.fetchone()
+    assert penalty == model_selector.PENALTY_WEIGHT["rate_limited"]
+    assert expires_at > 1.0
+
+    await model_selector.clear_penalties()
+
+
+def test_operativo_senza_uptime_pubblicato_non_finisce_in_fondo() -> None:
+    """Gli endpoint `:free` funzionano ma spesso non pubblicano l'uptime. Contarlo
+    come zero li metteva sempre dietro a qualunque modello misurato, anche a uno
+    che tronca: la qualita' attesa non entrava mai in gioco."""
+    operativo = endpoint_health._parse(
+        "a/gemma:free", {"data": {"endpoints": [{"status": 0, "uptime_last_5m": None}]}}
+    )
+    assert operativo.alive and not operativo.uptime_known
+    # Una risposta che non si e' potuta leggere resta senza promozione.
+    assert endpoint_health.UNKNOWN.uptime_known
+
+
+async def test_il_ranking_mette_alla_pari_chi_non_pubblica_l_uptime(monkeypatch) -> None:
+    misurato = endpoint_health.Health("x/misurato:free", True, 100.0, 100.0)
+    muto = endpoint_health.Health("y/muto:free", True, 0.0, 0.0, uptime_known=False)
+    rotto = endpoint_health.Health("z/ignoto:free", True, 0.0, 0.0, detail="non verificato")
+
+    async def check_many(slugs):
+        return {"x/misurato:free": misurato, "y/muto:free": muto, "z/ignoto:free": rotto}
+
+    async def nessuna(provider="openrouter"):
+        return {}
+
+    punteggi = {"x/misurato:free": 1.0, "y/muto:free": 2.0, "z/ignoto:free": 3.0}
+    monkeypatch.setattr(model_selector.endpoint_health, "check_many", check_many)
+    monkeypatch.setattr(model_selector, "current_penalties", nessuna)
+    monkeypatch.setattr(model_selector, "score_model_name", lambda slug, task: punteggi[slug])
+
+    ordine = await model_selector._rank_pool(list(punteggi), "advice")
+    # Il muto vince sul misurato per qualita'; chi non si e' potuto verificare
+    # resta dopo, come failover.
+    assert ordine == ["y/muto:free", "x/misurato:free", "z/ignoto:free"]
+
+
+async def test_gemini_chiede_poco_ragionamento_openrouter_niente(monkeypatch) -> None:
+    """Gemini 3.x ragiona di default e si mangia i 600 token del JSON prima di
+    cominciare. Si chiede meno ragionamento, non piu' budget; agli altri non si
+    manda un parametro che potrebbero rifiutare."""
+    inviati = {}
+
+    class Http:
+        async def post_json(self, url, *, json, headers, retries, timeout):
+            inviati[url] = json
+            return {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+
+    monkeypatch.setattr(client, "get_http_client", lambda: Http())
+    monkeypatch.setattr(providers, "api_key", lambda provider: "k")
+    for nome in ("google", "openrouter"):
+        await client._call_openai_dialect(
+            providers.BY_NAME[nome], "m", "s", "u", max_tokens=600, temperature=0.0, json_mode=True
+        )
+    google = next(v for k, v in inviati.items() if "googleapis" in k)
+    openrouter = next(v for k, v in inviati.items() if "openrouter" in k)
+    assert google["reasoning_effort"] == "low" and google["max_tokens"] == 600
+    assert "reasoning_effort" not in openrouter

@@ -20,6 +20,7 @@
     chat_timeout: 'La chat ha esaurito il tempo disponibile. I risultati già raccolti restano disponibili.',
     chat_cancelled: 'Conversazione interrotta.',
     quota_exhausted: 'La quota del tuo account è esaurita. Non sono stati attivati altri provider.',
+    rate_limited: 'Il servizio è momentaneamente sovraccarico (429): riprova tra poco. Non vuol dire che la quota sia finita.',
     subscription_required: 'Serve un abbonamento attuale idoneo per questo runtime.',
     timeout: 'Tempo disponibile esaurito. Puoi riprovare.', cancelled: 'Operazione interrotta.',
     not_configured: 'Scegli una connessione per questa attività nelle Impostazioni.',

@@ -139,10 +139,23 @@ def cache_identity(task: str) -> str:
     route = _routes[name]
     ids = [route["primary"], *route.get("fallbacks", [])]
     metadata = [{"id": cid, **_rows.get(cid, {}),
-                 "credential_version": hashlib.sha256(config.connection_secret(cid).encode()).hexdigest()}
+                 "credential_version": hashlib.sha256(_credential(cid).encode()).hexdigest()}
                 for cid in ids]
     raw = json.dumps({"task": name, "route": route, "connections": metadata}, sort_keys=True)
     return "route-v1:" + hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def _credential(cid: str) -> str:
+    """La chiave dietro una connessione, per riconoscere quando cambia.
+
+    Le route `api:*` usano le chiavi delle Impostazioni, non quelle delle
+    connessioni: senza questo, cambiare la chiave non invalidava le risposte
+    gia' in cache e si continuava a leggere il risultato del vecchio account."""
+    if cid.startswith("api:"):
+        from app.ai import providers
+        provider = providers.BY_NAME.get(cid[4:])
+        return providers.api_key(provider) if provider is not None else ""
+    return config.connection_secret(cid)
 
 
 def _validated_connection(payload: dict[str, Any]) -> dict[str, Any]:
@@ -194,6 +207,10 @@ def _validated_route(choice: Any, rows: dict[str, Any], *, require_enabled: bool
             provider = providers.BY_NAME.get(cid[4:])
             if provider is None or not provider.free:
                 raise ValueError("paid_or_unknown_provider")
+            # Senza chiave la route si salvava e falliva solo alla prima
+            # richiesta: meglio dirlo subito, dove la si sceglie.
+            if require_enabled and not providers.is_configured(provider):
+                raise ValueError("connection_unavailable")
         elif cid not in rows or (require_enabled and not rows[cid].get("enabled")):
             raise ValueError("connection_unavailable")
     return {"primary": primary or None, "fallbacks": list(fallbacks)}
@@ -210,7 +227,7 @@ async def snapshot() -> dict[str, Any]:
     for provider in providers.PROVIDERS:
         if provider.free:
             records.append({"id": f"api:{provider.name}", "name": f"{provider.name} (API esistente)",
-                            "kind": "legacy_api", "enabled": True, "model": "",
+                            "kind": "legacy_api", "enabled": providers.is_configured(provider), "model": "",
                             "configured": providers.is_configured(provider), "has_secret": bool(providers.api_key(provider)),
                             "capabilities": {"chat": True, "json": True}})
     return {"connections": records, "routing": {
@@ -330,7 +347,13 @@ async def _compatible(row: dict[str, Any], messages: list[dict[str, str]], schem
         async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=row["timeout_seconds"]) as transport:
             response = await transport.post(row["base_url"] + "/chat/completions", headers=headers, json=payload)
             if response.status_code == 429:
-                raise runtime.RuntimeConnectionError("quota_exhausted")
+                # Un 429 e' quasi sempre il throttle dell'host, condiviso e
+                # passeggero; la quota esaurita lo dice nel corpo. Confonderli
+                # manda l'utente a ricaricare un account che non e' vuoto.
+                body = response.text.lower()
+                if any(word in body for word in ("insufficient_quota", "quota", "credit", "billing")):
+                    raise runtime.RuntimeConnectionError("quota_exhausted")
+                raise CallFailed("rate_limited")
             if response.status_code in {401, 403}:
                 raise runtime.RuntimeConnectionError("not_authenticated")
             response.raise_for_status()
@@ -403,8 +426,16 @@ async def complete_route(task: str, system: str, prompt: str, *, json_schema: di
                     raise ValueError("no_models")
                 model = models[0]
                 observed_provider = provider
+                # `response_format: json_object` garantisce un JSON, non *quel*
+                # JSON: senza lo schema il modello inventa i nomi dei campi
+                # (`response` al posto di `text`) e la validazione lo boccia.
+                # Codex, Claude e gli endpoint compatibili lo ricevono gia'.
+                api_system = system if json_schema is None else (
+                    system + "\n\nRispondi solo con un oggetto JSON che segue esattamente questo schema: "
+                    + json.dumps(json_schema, ensure_ascii=False)
+                )
                 async with client._lock_for(provider.name):
-                    text, finish = await client._call(provider, model, system, prompt, max_tokens=max_tokens,
+                    text, finish = await client._call(provider, model, api_system, prompt, max_tokens=max_tokens,
                                                      temperature=0.0 if json_schema else 0.4,
                                                      json_mode=json_schema is not None, task=legacy_task(name), history=history)
                 if finish == "length":

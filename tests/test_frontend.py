@@ -321,3 +321,34 @@ def test_errore_ia_visibile_e_conversazione_chiusa(pagina, sito) -> None:
         assert len(richieste) == 3 and richieste[2]["messages"] == []
     finally:
         pagina.unroute("**/api/parse", rispondi)
+
+
+def test_il_ritorno_ha_il_suo_orario(pagina, sito) -> None:
+    """«Parti dopo le 18:30» vale per l'andata, finito il lavoro; il ritorno
+    ha il suo orario, e senza questo campo la ricerca di ritorno lo perdeva."""
+    pagina.goto(sito)
+    pagina.locator("input[name=roundtrip]").check()
+    assert pagina.locator("#return-time-field").is_visible()
+    pagina.locator("input[name=depart_after]").fill("18:30")
+    pagina.locator("input[name=return_date]").fill("2027-01-01")
+    pagina.locator("input[name=return_depart_after]").fill("17:00")
+
+    urls = pagina.evaluate(
+        """() => {
+          const combo = { origin: { value: 'Torino', field: 'origin' },
+                          destination: { value: 'Matera', field: 'destination' },
+                          date: '2026-12-23' };
+          return [buildUrl(combo), buildUrl(combo, { reverse: true })];
+        }""",
+        isolated_context=False,
+    )
+    from urllib.parse import parse_qs, urlparse
+
+    andata = parse_qs(urlparse(urls[0]).query)
+    ritorno = parse_qs(urlparse(urls[1]).query)
+    assert andata["depart_after"] == ["18:30"] and andata["date"] == ["2026-12-23"]
+    assert ritorno["depart_after"] == ["17:00"] and ritorno["date"] == ["2027-01-01"]
+    assert ritorno["origin"] == ["Matera"]
+
+    pagina.locator("input[name=roundtrip]").uncheck()
+    assert not pagina.locator("#return-time-field").is_visible()

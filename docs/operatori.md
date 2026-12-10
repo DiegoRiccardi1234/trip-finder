@@ -3,7 +3,27 @@
 Verifiche fatte sugli endpoint reali. Serve a non rifare le stesse ricerche fra
 sei mesi, e a sapere dove riprendere.
 
-Ultimo aggiornamento: **3 novembre 2026**, ricontrollo dei tre esiti inconclusivi.
+Ultimo aggiornamento: **10 dicembre 2026**, coincidenze del giorno dopo; ricontrollo operatori del 3 novembre.
+
+## Coincidenze del giorno dopo — 10 dicembre 2026
+
+Dalla 7.2.0 le tratte dopo la prima (scalo → scalo, scalo → destinazione) si
+chiedono anche per il **giorno seguente**, senza orario minimo, ai soli
+operatori HTTP. Serve a chi parte la sera: un Torino-Bari che arriva di notte
+si combina con il Bari-Matera del mattino. Prima quella gamba non veniva mai
+chiesta, perche' ogni tratta si interrogava solo nella data della ricerca.
+
+Limiti, da non dimenticare quando un risultato sembra mancare:
+
+- del giorno dopo si vede la **prima pagina** di Trenitalia, cioe' il mattino;
+- niente arrivi due giorni dopo, niente tratte dall'origine il giorno dopo;
+- con un orario di arrivo o con zero cambi il supplemento non parte;
+- un timeout di queste richieste non apre il circuito dell'operatore;
+- FAL non circola nei festivi: il 25 dicembre e il 1 gennaio la via resta il
+  pullman. Si spegne con `NEXT_DAY_HOPS=false`.
+
+Non e' la ricerca in due fasi descritta negli appunti: e' un supplemento fisso
+alla stessa ondata, che non dipende dai risultati della prima.
 
 ## Ricontrollo del 3 novembre 2026
 

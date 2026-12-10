@@ -2,17 +2,22 @@
 
     python scripts/try_search.py Torino Matera 2026-08-14
     python scripts/try_search.py Torino Matera 2026-08-14 --bag --modes rail,bus
+    python scripts/try_search.py Torino Matera 2026-12-23 --depart-after 18:30 --no-night
+    python scripts/try_search.py Torino Matera 2026-12-23 --no-next-day   # senza il giorno dopo
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import _bootstrap  # noqa: F401  (path e codifica dell'uscita)
 
+from app.config import get_settings  # noqa: E402
 from app.models import BOOKABLE_MODES, Itinerary, Mode, SearchQuery, Weights  # noqa: E402
 from app.orchestrator.db import close_db  # noqa: E402
 from app.orchestrator.search_service import SearchService  # noqa: E402
@@ -71,7 +76,16 @@ async def main() -> int:
     parser.add_argument("--modes", default=",".join(m.value for m in BOOKABLE_MODES))
     parser.add_argument("--max-changes", type=int, default=3)
     parser.add_argument("--top", type=int, default=8)
+    hour = lambda v: datetime.strptime(v, "%H:%M").time()  # noqa: E731
+    parser.add_argument("--depart-after", type=hour, help="HH:MM, partenza minima")
+    parser.add_argument("--arrive-by", type=hour, help="HH:MM, arrivo massimo")
+    parser.add_argument("--no-night", action="store_true", help="niente viaggi ne' attese fra 01 e 05")
+    parser.add_argument("--no-next-day", action="store_true",
+                        help="non chiedere le tratte successive anche il giorno dopo")
+    parser.add_argument("--json", type=Path, help="salva qui gli itinerari finali e il piano")
     args = parser.parse_args()
+    if args.no_next_day:
+        get_settings().next_day_hops = False
 
     query = SearchQuery(
         origin=args.origin,
@@ -81,15 +95,23 @@ async def main() -> int:
         with_checked_bag=args.bag,
         modes={Mode(m.strip()) for m in args.modes.split(",") if m.strip()},
         max_changes=args.max_changes,
+        depart_after=args.depart_after,
+        arrive_by=args.arrive_by,
+        allow_night=not args.no_night,
         weights=Weights(),
     )
 
     started = datetime.now()
     final: list[Itinerary] = []
+    plan: dict = {}
     try:
         async for event in SearchService().run(query):
             if event.event == "plan":
-                print(f"percorsi: {len(event.data['paths'])}, interrogazioni: {event.data['requests']}")
+                plan = event.data
+                print(
+                    f"percorsi: {len(event.data['paths'])}, interrogazioni: {event.data['requests']}"
+                    f" (di cui giorno dopo: {event.data.get('next_day_requests', 0)})"
+                )
                 for path in event.data["paths"]:
                     print(f"   - {path['label']}")
             elif event.event == "provider":
@@ -116,6 +138,14 @@ async def main() -> int:
 
     for index, itinerary in enumerate(final[: args.top], start=1):
         show(itinerary, index)
+    if args.json:
+        args.json.write_text(
+            json.dumps(
+                {"plan": plan, "itineraries": [item.model_dump(mode="json") for item in final]},
+                ensure_ascii=False, indent=1,
+            ),
+            encoding="utf-8",
+        )
     return 0
 
 

@@ -211,10 +211,36 @@ def _extend(partial: list[Leg], legs: list[Leg]) -> list[list[Leg]]:
     return [[*partial, leg] for leg in chosen.values()]
 
 
-def _combine(path: CandidatePath, legs_by_hop: dict[tuple[str, str], list[Leg]]) -> list[list[Leg]]:
+def _departs_too_early(leg: Leg, query: SearchQuery | None) -> bool:
+    """La prima gamba parte prima dell'ora minima chiesta, nel giorno chiesto.
+
+    Stessa regola del ranker, ma applicata **prima** della potatura: la
+    potatura tiene le combinazioni che arrivano prima, e senza questo filtro le
+    vincevano i viaggi diurni, che il ranker poi scarta tutti. Il notturno che
+    arriva allo scalo al mattino dopo restava fuori dai posti disponibili.
+    Si guarda la gamba e non l'avvicinamento a piedi: e' un sovrainsieme di cio'
+    che il ranker tiene, quindi qui non si perde niente."""
+    if query is None or query.depart_after is None:
+        return False
+    if leg.depart.date() < query.date:
+        return True
+    return leg.depart.date() == query.date and leg.depart.time() < query.depart_after
+
+
+def _combine(
+    path: CandidatePath,
+    legs_by_hop: dict[tuple[str, str], list[Leg]],
+    query: SearchQuery | None = None,
+) -> list[list[Leg]]:
     partials: list[list[Leg]] = [[]]
-    for hop in path.hops:
+    for index, hop in enumerate(path.hops):
         legs = legs_by_hop.get(hop.key) or []
+        if index == 0:
+            # Se nessuna gamba rispetta l'orario si tengono tutte: il servizio
+            # mostra allora le soluzioni fuori vincolo dichiarandolo, invece di
+            # una pagina vuota.
+            in_time = [leg for leg in legs if not _departs_too_early(leg, query)]
+            legs = in_time or legs
         if not legs:
             return []
         grown: list[list[Leg]] = []
@@ -251,7 +277,7 @@ def assemble(
     """Da gambe sciolte a itinerari completi, trasferimenti inclusi."""
     itineraries: list[Itinerary] = []
 
-    for combo in _combine(path, legs_by_hop)[:MAX_ITINERARIES_PER_PATH]:
+    for combo in _combine(path, legs_by_hop, query)[:MAX_ITINERARIES_PER_PATH]:
         # Un itinerario che comincia o finisce su un'isola raggiungibile solo
         # via mare non si puo' completare con una stima su strada: senza questo
         # controllo il motore proporrebbe un autobus da Trapani a Levanzo.
@@ -306,6 +332,41 @@ def tasks_for_tier(
     out: list[tuple[tuple[str, str], object, Node, Node]] = []
     for hop_key, hop in required_hops(visible).items():
         for provider, origin_node, dest_node in provider_tasks(hop, query, tiers=tiers):
+            key = provider.route_key(origin_node, dest_node)  # type: ignore[attr-defined]
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((hop_key, provider, origin_node, dest_node))
+    return out
+
+
+def next_day_tasks(
+    paths: list[CandidatePath], query: SearchQuery
+) -> list[tuple[tuple[str, str], object, Node, Node]]:
+    """Le tratte da chiedere **anche il giorno dopo**: tutte tranne la prima.
+
+    Chi parte la sera arriva allo scalo di notte e riparte al mattino, e quella
+    seconda gamba cade nel giorno successivo. Chiedendo ogni tratta solo per la
+    data della ricerca, un Torino-Bari serale non poteva mai combinarsi con il
+    Bari-Matera delle sei e mezza: nessuno l'aveva chiesto.
+
+    Non e' la ricerca in due fasi (prima le coincidenze, poi solo gli orari
+    utili): e' un supplemento fisso alla stessa ondata, che non dipende dai
+    risultati della prima. Copre il mattino dopo, non la giornata intera.
+
+    Restano fuori:
+    - le tratte che partono dall'origine: la partenza e' nel giorno chiesto;
+    - gli adapter lenti, che aprono un browser per ogni tratta;
+    - le ricerche con un orario di arrivo o senza cambi, dove una gamba del
+      giorno dopo verrebbe comunque scartata."""
+    if query.arrive_by is not None or query.max_changes == 0:
+        return []
+    seen: set[tuple[str, str, str]] = set()
+    out: list[tuple[tuple[str, str], object, Node, Node]] = []
+    for hop_key, hop in required_hops(paths).items():
+        if hop.origin.key == "origin":
+            continue
+        for provider, origin_node, dest_node in provider_tasks(hop, query, tiers={1}):
             key = provider.route_key(origin_node, dest_node)  # type: ignore[attr-defined]
             if key in seen:
                 continue

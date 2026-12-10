@@ -441,6 +441,62 @@ def test_fascia_notturna_usa_sovrapposizione_esatta(query, depart, arrive, night
     assert (ranker.filter_by_query([itinerary], senza_notte) == []) is night
 
 
+def _attesa_a_bari(query: SearchQuery, arrivo, ripartenza) -> Itinerary:
+    return _itinerary(
+        [
+            make_leg("trenitalia", Mode.RAIL, TORINO_PN, BARI_C, at(16), arrivo, 60.0),
+            make_leg("flixbus", Mode.BUS, BARI_C, MATERA_BUS, ripartenza,
+                     ripartenza + timedelta(minutes=75), 15.0),
+        ],
+        query,
+    )
+
+
+def test_attesa_notturna_in_stazione_misurata_sulla_fascia(query: SearchQuery) -> None:
+    """Arrivo a Bari alle 00:40, pullman alle 05:30: quattro ore e venti
+    passate in stazione dentro la notte. Un'attesa breve non conta."""
+    lunga = _attesa_a_bari(query, at(0, 40, 1), at(5, 30, 1))
+    breve = _attesa_a_bari(query, at(22), at(22, 30))
+
+    assert ranker.night_wait_minutes(lunga) == 260
+    assert ranker.night_wait_minutes(breve) == 0
+    # La finestra stretta 01-05 e' quella del vincolo «niente notte».
+    assert ranker.night_wait_minutes(lunga, time(1), time(5)) == 240
+
+
+def test_attesa_notturna_penalizzata_e_segnalata(query: SearchQuery) -> None:
+    lunga = _attesa_a_bari(query, at(0, 40, 1), at(5, 30, 1))
+    diretta = _attesa_a_bari(query, at(23, 40), at(0, 10, 1))
+    ranker.rank([lunga, diretta], query)
+
+    assert RiskFlag.NIGHT_WAIT in lunga.flags
+    assert RiskFlag.NIGHT_WAIT not in diretta.flags
+    assert lunga.score_parts["attesa_notte"] < diretta.score_parts["attesa_notte"]
+
+
+def test_senza_notte_esclude_l_attesa_notturna_in_stazione(query: SearchQuery) -> None:
+    """Nessuna gamba si muove fra 01 e 05, ma si passa la notte in stazione:
+    per chi ha chiesto «niente notte» e' la stessa cosa, se non peggio."""
+    lunga = _attesa_a_bari(query, at(0, 40, 1), at(5, 30, 1))
+    senza_notte = query.model_copy(update={"allow_night": False})
+
+    assert ranker.filter_by_query([lunga], senza_notte) == []
+    assert ranker.unmet_constraints([lunga], senza_notte) == [
+        {"kind": "allow_night", "value": False}
+    ]
+
+
+def test_il_notturno_lungo_resta_premiato(query: SearchQuery) -> None:
+    notturno = _itinerary(
+        [make_leg("flixbus", Mode.BUS, TORINO_PN, MATERA_BUS, at(21), at(11, day_offset=1), 80.0)],
+        query,
+    )
+    ranker.rank([notturno], query)
+    assert ranker.night_wait_minutes(notturno) == 0
+    assert RiskFlag.NIGHT_WAIT not in notturno.flags
+    assert notturno.score_parts["notturno"] > 0
+
+
 def test_notte_durante_ora_ripetuta_autunnale(query: SearchQuery) -> None:
     rome = ZoneInfo("Europe/Rome")
     depart = datetime(2026, 10, 25, 2, 45, tzinfo=rome, fold=0)

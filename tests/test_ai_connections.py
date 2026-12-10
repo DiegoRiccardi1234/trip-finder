@@ -288,3 +288,83 @@ async def test_tool_search_skips_all_ai_hubs(monkeypatch, query, torino, matera)
     service = search_service.SearchService()
     events = [event async for event in service.run(query, allow_ai_hubs=False)]
     assert events[-1].event == "done"
+
+
+@pytest.mark.asyncio
+async def test_an_api_route_without_a_key_is_refused_when_saved(isolated, monkeypatch):
+    """A route to an API provider with no key used to save fine and fail only
+    at the first request, with a vague `connection_unavailable`."""
+    from app.ai import providers
+    monkeypatch.setattr(providers, "is_configured", lambda provider: provider.name != "google")
+    with pytest.raises(ValueError, match="connection_unavailable"):
+        await connections.save_routes({"parse": {"primary": "api:google", "fallbacks": []}})
+    await connections.save_routes({"parse": {"primary": "api:openrouter", "fallbacks": []}})
+    records = {item["id"]: item for item in (await connections.snapshot())["connections"]}
+    assert records["api:google"]["enabled"] is False
+    assert records["api:openrouter"]["enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_changing_a_legacy_key_invalidates_cached_route_answers(isolated, monkeypatch):
+    from app.ai import providers
+    monkeypatch.setattr(providers, "is_configured", lambda provider: True)
+    await connections.save_routes({"parse": {"primary": "api:openrouter", "fallbacks": []}})
+    keys = {"value": "first-key"}
+    monkeypatch.setattr(providers, "api_key", lambda provider: keys["value"])
+    first = connections.cache_identity("parse")
+    keys["value"] = "second-key"
+    assert connections.cache_identity("parse") != first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("body", "reason"), [
+    ({"error": {"message": "Rate limit exceeded: upstream provider is busy"}}, "rate_limited"),
+    ({"error": {"code": "insufficient_quota", "message": "You exceeded your current quota"}}, "quota_exhausted"),
+])
+async def test_compatible_429_tells_throttle_from_quota(isolated, monkeypatch, body, reason):
+    """A 429 from a shared endpoint is almost always a throttle, not an empty
+    account: telling the user their quota is gone sends them to the wrong fix."""
+    await connections.save_connection({"id": "hermes", "kind": "openai_compatible", "name": "Hermes",
+                                       "base_url": "http://127.0.0.1:8642/v1", "model": "fixture", "enabled": True})
+    await connections.save_routes({"advice": {"primary": "hermes", "fallbacks": []}})
+
+    class Transport:
+        def __init__(self, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def post(self, url, **kwargs):
+            import httpx
+            return httpx.Response(429, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(connections.httpx, "AsyncClient", Transport)
+    result = await connections.complete_route("advice", "system", "test")
+    assert not result.ok and result.reason == reason
+
+
+@pytest.mark.asyncio
+async def test_explicit_api_route_tells_the_model_the_schema(isolated, monkeypatch):
+    """Measured on 2026-12-10: without the schema Gemini answered the chat with
+    `{"action": "reply", "response": ...}` and every chat turn failed."""
+    from app.ai import providers
+    monkeypatch.setattr(providers, "is_configured", lambda provider: True)
+    await connections.save_routes({"chat": {"primary": "api:google", "fallbacks": []}})
+    schema = {"type": "object", "additionalProperties": False,
+              "properties": {"action": {"type": "string"}, "text": {"type": "string"}},
+              "required": ["action", "text"]}
+    systems = []
+
+    async def models(*args):
+        return ["gemini-test"]
+
+    async def call(provider, model, system, *args, **kwargs):
+        systems.append(system)
+        return '{"action": "reply", "text": "ciao"}', "stop"
+
+    monkeypatch.setattr(client.model_selector, "_models_for", models)
+    monkeypatch.setattr(client, "_call", call)
+    value = await connections.complete_json("chat", "base system", "hi", schema=schema)
+    assert value == {"action": "reply", "text": "ciao"}
+    assert systems[0].startswith("base system") and '"required": ["action", "text"]' in systems[0]

@@ -241,6 +241,8 @@ async def _call_openai_dialect(
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if provider.reasoning_effort:
+        payload["reasoning_effort"] = provider.reasoning_effort
 
     try:
         data = await get_http_client().post_json(

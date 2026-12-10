@@ -230,6 +230,7 @@ class RiskFlag(str, Enum):
     TIGHT_CONNECTION = "tight_connection"  # margine sotto il minimo consigliato
     STATION_CHANGE = "station_change"  # cambio stazione/aeroporto nella stessa citta'
     NIGHT_ARRIVAL = "night_arrival"  # arrivo fra 00:00 e 06:00
+    NIGHT_WAIT = "night_wait"  # attesa lunga in stazione fra 00:00 e 05:00
     LAST_LEG_UNVERIFIED = "last_leg_unverified"  # orario da fonte statica, non live
     ESTIMATED_COST = "estimated_cost"  # una voce di costo e' una stima
 
@@ -246,6 +247,7 @@ RISK_TEXT: dict[RiskFlag, str] = {
     RiskFlag.TIGHT_CONNECTION: "coincidenza stretta rispetto al margine consigliato",
     RiskFlag.STATION_CHANGE: "cambio di stazione o scalo, serve spostarsi",
     RiskFlag.NIGHT_ARRIVAL: "arrivo nel cuore della notte",
+    RiskFlag.NIGHT_WAIT: "lunga attesa notturna in stazione",
     RiskFlag.LAST_LEG_UNVERIFIED: "ultima tratta da orario statico, non verificata live",
     RiskFlag.ESTIMATED_COST: "alcune voci di costo sono stimate",
 }
@@ -379,6 +381,7 @@ class Weights(BaseModel):
     risk: float = 0.8
     night_bonus: float = 0.5
     arrival_penalty: float = 0.6
+    night_wait: float = 0.8
     co2: float = 0.0
 
 
